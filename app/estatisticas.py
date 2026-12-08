@@ -7,11 +7,22 @@ from app.dados import buscar_escalacoes, buscar_partida
 CARTOES = {"Yellow Card": "Cartao amarelo", "Second Yellow": "Segundo amarelo", "Red Card": "Cartao vermelho"}
 NO_ALVO = {"Goal", "Saved", "Saved To Post"}
 PERIODOS = {1: "1o tempo", 2: "2o tempo", 3: "1o tempo da prorrogacao", 4: "2o tempo da prorrogacao"}
+FIM_DO_PERIODO = {1: 45, 2: 90, 3: 105, 4: 120}
+PARTE_DO_CORPO = {"Left Foot": "pe esquerdo", "Right Foot": "pe direito", "Head": "cabeca", "Other": "outra parte do corpo"}
+TECNICA = {"Volley": "de voleio", "Half Volley": "de meio voleio", "Lob": "por cobertura", "Overhead Kick": "de bicicleta",
+           "Backheel": "de calcanhar", "Diving Header": "de peixinho"}
 
 
 def _normalizar(texto: str) -> str:
     texto = unicodedata.normalize("NFKD", str(texto)).encode("ascii", "ignore").decode()
     return texto.lower().strip()
+
+
+def minuto_oficial(minuto: int, periodo: int) -> str:
+    fim = FIM_DO_PERIODO.get(periodo)
+    if fim and minuto >= fim:
+        return f"{fim}+{minuto - fim + 1}'"
+    return f"{minuto + 1}'"
 
 
 def _instante(linha) -> float:
@@ -76,21 +87,29 @@ def eventos_principais(match_id: int, tipos: list | None = None) -> list:
     nomes = apelidos(match_id)
     jogo = eventos[eventos["period"] <= 4]
     passes = eventos.set_index("id")
+    casa, fora = times(eventos)
+    gols = {casa: 0, fora: 0}
     lista = []
 
     for _, ev in jogo.iterrows():
         jogador = nomes.get(ev["player"], ev["player"])
-        item = {"minuto": int(ev["minute"]), "periodo": PERIODOS.get(ev["period"]), "time": ev["team"], "jogador": jogador}
+        item = {"minuto": int(ev["minute"]) + 1, "minuto_texto": minuto_oficial(int(ev["minute"]), int(ev["period"])),
+                "periodo": PERIODOS.get(ev["period"]), "time": ev["team"], "jogador": jogador}
 
         if ev["type"] == "Shot" and ev.get("shot_outcome") == "Goal":
-            detalhe = "de penalti" if ev.get("shot_type") == "Penalty" else ""
+            gols[ev["team"]] += 1
+            partes = ["de penalti" if ev.get("shot_type") == "Penalty" else "", TECNICA.get(ev.get("shot_technique"), ""),
+                      "com o " + PARTE_DO_CORPO[ev["shot_body_part"]] if ev.get("shot_body_part") in PARTE_DO_CORPO else ""]
             assistencia = None
             if pd.notna(ev.get("shot_key_pass_id")):
                 autor = passes.loc[ev["shot_key_pass_id"], "player"]
                 assistencia = nomes.get(autor, autor)
-            lista.append({**item, "tipo": "Gol", "detalhe": detalhe, "assistencia": assistencia})
-        elif ev["type"] == "Own Goal Against":
-            lista.append({**item, "tipo": "Gol contra", "detalhe": "", "assistencia": None})
+            lista.append({**item, "tipo": "Gol", "detalhe": " ".join(p for p in partes if p), "assistencia": assistencia,
+                          "placar": f"{casa} {gols[casa]} x {gols[fora]} {fora}"})
+        elif ev["type"] == "Own Goal For":
+            gols[ev["team"]] += 1
+            lista.append({**item, "tipo": "Gol contra", "detalhe": "a favor de " + ev["team"], "assistencia": None,
+                          "placar": f"{casa} {gols[casa]} x {gols[fora]} {fora}"})
         elif ev["type"] in ("Foul Committed", "Bad Behaviour"):
             cartao = ev.get("foul_committed_card") if ev["type"] == "Foul Committed" else ev.get("bad_behaviour_card")
             if pd.notna(cartao):
