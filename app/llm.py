@@ -15,17 +15,25 @@ MODELO = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 ESTILOS = {
     "formal": {
-        "descricao": "formal, tecnico e objetivo, linguagem de jornal, frases diretas, sem girias e sem exageros",
+        "descricao": "formal, objetivo e com linguagem de jornal, frases diretas, sem girias e sem exageros",
+        "exemplo": "Aos 30 minutos, o atacante aproveitou a assistencia do meia e abriu o placar.",
+        "estatisticas": False,
         "temperatura": 0.3,
     },
     "humoristico": {
-        "descricao": "humoristico, descontraido e criativo, com comparacoes engracadas, girias de futebol e bordoes de narrador, "
-                     "mas sem ofender jogadores, torcidas ou paises",
+        "descricao": "humoristico, descontraido e criativo, com comparacoes engracadas do dia a dia, girias de futebol e bordoes "
+                     "de narrador em quase todo paragrafo, mas sem ofender jogadores, torcidas ou paises",
+        "exemplo": "O goleiro pulou com tanta vontade que quase pegou um voo, mas a bola ja estava la no fundo da rede, "
+                   "tranquila igual aposentado na praca.",
+        "estatisticas": False,
         "temperatura": 0.7,
     },
     "tecnico": {
-        "descricao": "tecnico, como um analista tatico: use os numeros (finalizacoes, finalizacoes no alvo, xG, precisao de passes, "
-                     "desarmes) para explicar o que cada time fez bem ou mal em cada fase do jogo",
+        "descricao": "tecnico, como um analista tatico: explique o efeito das substituicoes e use os numeros da ficha "
+                     "(finalizacoes, finalizacoes no alvo, xG, precisao de passes, desarmes) para mostrar o que cada time fez",
+        "exemplo": "Com 60% dos passes, a equipe controlou a posse, mas so transformou essa vantagem em perigo real "
+                   "em 4 finalizacoes no alvo.",
+        "estatisticas": True,
         "temperatura": 0.2,
     },
 }
@@ -46,8 +54,10 @@ REGRAS = """Regras obrigatorias:
 
 PROMPT_RESUMO = ChatPromptTemplate.from_messages([
     ("system", "Voce e um jornalista esportivo que escreve resumos curtos de partidas de futebol.\n\n" + REGRAS + """
-- Comece pelo resultado final (placar, se teve prorrogacao e o resultado dos penaltis, se houve).
-- Depois cite os autores dos gols, os minutos e as assistencias, e por ultimo os cartoes de forma breve.
+- Comece pelo resultado final. Se o jogo terminou empatado e foi decidido nos penaltis, diga que os times empataram
+  e que o vencedor ganhou nos penaltis (nunca escreva "venceu por 3 a 3").
+- Depois cite os autores dos gols, os minutos e as assistencias, sem detalhar o pe de cada chute,
+  e por ultimo os cartoes de forma breve.
 - No maximo 2 paragrafos e 130 palavras, texto corrido, sem listas e sem titulo.
 
 Exemplo do tom esperado (dados ficticios):
@@ -59,10 +69,13 @@ Exemplo do tom esperado (dados ficticios):
 PROMPT_NARRACAO = ChatPromptTemplate.from_messages([
     ("system", "Voce e um narrador de futebol. Conte a partida em ordem cronologica.\n\n" + REGRAS + """
 - Estilo pedido: {estilo}.
+- Exemplo de frase nesse estilo (ficticia, so para mostrar o tom): "{exemplo}"
 - O estilo muda so o jeito de contar. Os fatos tem que continuar exatamente iguais aos da ficha.
 - Passe por todos os gols, pelos cartoes, pelas substituicoes que mudaram o jogo e pela disputa de penaltis, se houver.
+- {uso_estatisticas}
 - Divida em paragrafos curtos por fase do jogo (1o tempo, 2o tempo, prorrogacao, penaltis).
-- Entre {minimo} e {maximo} palavras, sem titulo."""),
+- Texto corrido: sem listas, sem marcadores, sem emojis e sem titulo.
+- Entre {minimo} e {maximo} palavras."""),
     ("human", "Ficha da partida:\n{fatos}"),
 ])
 
@@ -129,7 +142,7 @@ def ficha_da_partida(fatos: dict) -> str:
             linhas.append(f"{i}. {_pais(c['time'])} - {c['jogador']}: {situacao} "
                           f"({casa} {conta[p['time_casa']]} x {conta[p['time_fora']]} {fora})")
 
-    linhas.append("\nCARTOES NO JOGO (sem contar a disputa de penaltis):")
+    linhas.append("\nCARTOES (tempo normal e prorrogacao, sem contar a disputa de penaltis):")
     for time in (p["time_casa"], p["time_fora"]):
         cartoes = [f"{e['jogador']} ({e['minuto_texto']})" for e in fatos["eventos"] if e["time"] == time and "Cartao" in e["tipo"]]
         linhas.append(f"{_pais(time)}: {len(cartoes)} - " + (", ".join(cartoes) if cartoes else "nenhum"))
@@ -177,16 +190,20 @@ def narrar_partida(match_id: int, estilo: str) -> dict:
         raise ValueError(f"Estilo '{estilo}' invalido. Use: {', '.join(ESTILOS)}")
     inicio = time.perf_counter()
     fatos = fatos_da_partida(match_id)
-    variaveis = {"fatos": ficha_da_partida(fatos), "estilo": ESTILOS[estilo]["descricao"],
-                 "minimo": 250, "maximo": 400}
-    texto = _executar(PROMPT_NARRACAO, variaveis, ESTILOS[estilo]["temperatura"])
+    config = ESTILOS[estilo]
+    if config["estatisticas"]:
+        uso = "Use as estatisticas dos times e os destaques individuais ao longo da analise, explicando o que eles mostram."
+    else:
+        uso = "Nao faca paragrafo de estatisticas; no maximo cite um numero quando ele ajudar a contar a historia."
+    variaveis = {"fatos": ficha_da_partida(fatos), "estilo": config["descricao"], "exemplo": config["exemplo"],
+                 "uso_estatisticas": uso, "minimo": 250, "maximo": 400}
+    texto = _executar(PROMPT_NARRACAO, variaveis, config["temperatura"])
     return {"estilo": estilo, "narracao": texto, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
 
 
 if __name__ == "__main__":
-    print(ficha_da_partida(fatos_da_partida(3869685)))
-    print("\n==== RESUMO ====")
+    print("==== RESUMO ====")
     print(resumir_partida(3869685)["resumo"])
-    print("\n==== NARRACAO HUMORISTICA ====")
-    print()
-    print(narrar_partida(3869685, "humoristico")["narracao"])
+    for estilo in ESTILOS:
+        print(f"\n==== NARRACAO {estilo.upper()} ====")
+        print(narrar_partida(3869685, estilo)["narracao"])
