@@ -1,0 +1,10 @@
+statsbombpy==1.22.0
+pandas==3.1.2
+fastapi==0.165.2
+uvicorn==0.56.0
+pydantic==2.14.4
+langchain==1.5.2
+langchain-groq==1.2.1
+streamlit==1.68.0
+plotly==7.2.0
+python-dotenv==1.2.4
