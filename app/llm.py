@@ -67,8 +67,9 @@ PROMPT_RESUMO = ChatPromptTemplate.from_messages([
 - No resumo, nao fale da parte do corpo nem da tecnica dos chutes.
 - No maximo 2 paragrafos e 130 palavras, texto corrido, sem listas e sem titulo.
 
-Exemplo do tom esperado (dados ficticios):
+Exemplos do tom esperado (dados ficticios):
 "O time A venceu o time B por 3 a 1. Os destaques foram os gols de Joao e Lucas, alem de uma assistencia de Ana."
+"O time C e o time D empataram em 2 a 2 apos a prorrogacao, e o time C venceu nos penaltis por 5 a 4."
 """),
     ("human", "Ficha da partida:\n{fatos}"),
 ])
@@ -94,6 +95,23 @@ PROMPT_JOGADOR = ChatPromptTemplate.from_messages([
 - Leve em conta os minutos jogados: um reserva com poucos minutos nao deve ser cobrado como um titular.
 - Escreva em portugues do Brasil, de 3 a 5 frases, texto corrido, sem listas e sem titulo."""),
     ("human", "Perfil do jogador:\n{perfil}\n\nContexto da partida:\n{contexto}"),
+])
+
+
+PROMPT_REVISAO = ChatPromptTemplate.from_messages([
+    ("system", """Voce e um revisor de fatos de textos sobre futebol. Compare o texto com a ficha da partida.
+Corrija SOMENTE erros de fato:
+- placar (final, parcial depois de cada gol e parcial em cada cobranca de penalti);
+- minutos, nomes, times de cada jogador, totais e porcentagens;
+- expressoes de tempo entre lances ("tres minutos depois"): troque pelo minuto da ficha;
+- palavras que contradizem o placar ("virou" quando so empatou, "venceu por 3 a 3", "manteve a vantagem" num empate);
+- porcentagem de posse tratada como acerto de passe, ou o contrario;
+- numero do jogo inteiro (ex.: total de desarmes) apresentado como se fosse de um tempo so;
+- disputa de penaltis resumida de forma vaga ou errada: reescreva citando cada cobranca na ordem da ficha;
+- fatos que nao estao na ficha: apague.
+Mantenha o estilo, o tom, as piadas, a ordem e o tamanho do texto. Nao acrescente informacoes novas.
+Responda apenas com o texto final corrigido, sem comentarios."""),
+    ("human", "Ficha da partida:\n{fatos}\n\nTexto para revisar:\n{texto}"),
 ])
 
 
@@ -170,13 +188,13 @@ def ficha_da_partida(fatos: dict) -> str:
     linhas.append("\nESTATISTICAS DOS TIMES NO JOGO INTEIRO (tempo normal + prorrogacao):")
     for time, est in fatos["estatisticas_dos_times"].items():
         linhas.append(f"{_pais(time)}: {est['finalizacoes']} finalizacoes ({est['finalizacoes_no_alvo']} no alvo), xG {est['xg']}, "
-                      f"{est['passes']} passes ({est['precisao_passes']}% certos, {est['participacao_nos_passes']}% dos passes do jogo), "
+                      f"{est['passes']} passes ({est['precisao_passes']}% certos, posse de bola aproximada de {est['participacao_nos_passes']}%), "
                       f"{est['desarmes']} desarmes, {est['faltas']} faltas, {est['escanteios']} escanteios")
 
     linhas.append("\nESTATISTICAS POR TEMPO:")
     for periodo, por_time in fatos["estatisticas_por_tempo"].items():
         partes = [f"{_pais(t)} {e['finalizacoes']} finalizacoes ({e['finalizacoes_no_alvo']} no alvo, xG {e['xg']}), "
-                  f"{e['participacao_nos_passes']}% dos passes" for t, e in por_time.items()]
+                  f"posse aproximada {e['participacao_nos_passes']}%" for t, e in por_time.items()]
         linhas.append(f"{periodo}: " + "; ".join(partes))
 
     linhas.append("\nDESTAQUES INDIVIDUAIS NO JOGO INTEIRO (top 3 de cada estatistica):")
@@ -186,10 +204,14 @@ def ficha_da_partida(fatos: dict) -> str:
     return "\n".join(linhas)
 
 
-def _executar(prompt: ChatPromptTemplate, variaveis: dict, temperatura: float) -> str:
+def _executar(prompt: ChatPromptTemplate, variaveis: dict, temperatura: float, tentativas: int = 2) -> str:
     cadeia = prompt | criar_modelo(temperatura, "medium") | StrOutputParser()
     try:
-        texto = cadeia.invoke(variaveis)
+        texto = ""
+        for _ in range(tentativas):
+            texto = cadeia.invoke(variaveis)
+            if texto and texto.strip():
+                break
     except groq.AuthenticationError as erro:
         raise ErroLLM("Chave da Groq invalida. Confira o GROQ_API_KEY no .env") from erro
     except groq.RateLimitError as erro:
@@ -200,17 +222,29 @@ def _executar(prompt: ChatPromptTemplate, variaveis: dict, temperatura: float) -
         raise ErroLLM(f"Erro da API da Groq: {erro}") from erro
     if not texto or not texto.strip():
         raise ErroLLM("O modelo devolveu uma resposta vazia")
-    return texto.strip()
+    texto = texto.strip()
+    return texto[0].upper() + texto[1:]
 
 
-def resumir_partida(match_id: int) -> dict:
+def _revisar(ficha: str, texto: str) -> str:
+    try:
+        return _executar(PROMPT_REVISAO, {"fatos": ficha, "texto": texto}, 0.0)
+    except ErroLLM as erro:
+        print(f"Aviso: revisao nao concluida ({erro}). Usando o rascunho.")
+        return texto
+
+
+def resumir_partida(match_id: int, revisar: bool = True) -> dict:
     inicio = time.perf_counter()
     fatos = fatos_da_partida(match_id)
-    texto = _executar(PROMPT_RESUMO, {"fatos": ficha_da_partida(fatos)}, 0.3)
-    return {"resumo": texto, "fatos": fatos, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
+    ficha = ficha_da_partida(fatos)
+    rascunho = _executar(PROMPT_RESUMO, {"fatos": ficha}, 0.3)
+    texto = _revisar(ficha, rascunho) if revisar else rascunho
+    return {"resumo": texto, "rascunho": rascunho, "fatos": fatos, "modelo": MODELO,
+            "tempo_segundos": round(time.perf_counter() - inicio, 2)}
 
 
-def narrar_partida(match_id: int, estilo: str) -> dict:
+def narrar_partida(match_id: int, estilo: str, revisar: bool = True) -> dict:
     estilo = _normalizar(estilo)
     if estilo not in ESTILOS:
         raise ValueError(f"Estilo '{estilo}' invalido. Use: {', '.join(ESTILOS)}")
@@ -221,10 +255,12 @@ def narrar_partida(match_id: int, estilo: str) -> dict:
         uso = "Use as estatisticas dos times e os destaques individuais ao longo da analise, explicando o que eles mostram."
     else:
         uso = "Nao faca paragrafo de estatisticas; no maximo cite um numero quando ele ajudar a contar a historia."
-    variaveis = {"fatos": ficha_da_partida(fatos), "estilo": config["descricao"], "exemplo": config["exemplo"],
+    ficha = ficha_da_partida(fatos)
+    variaveis = {"fatos": ficha, "estilo": config["descricao"], "exemplo": config["exemplo"],
                  "uso_estatisticas": uso, "minimo": 250, "maximo": 400}
-    texto = _executar(PROMPT_NARRACAO, variaveis, config["temperatura"])
-    return {"estilo": estilo, "narracao": texto, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
+    rascunho = _executar(PROMPT_NARRACAO, variaveis, config["temperatura"])
+    texto = _revisar(ficha, rascunho) if revisar else rascunho
+    return {"estilo": estilo, "narracao": texto, "rascunho": rascunho, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
 
 
 def analisar_jogador(match_id: int, jogador: str) -> dict:
@@ -238,8 +274,17 @@ def analisar_jogador(match_id: int, jogador: str) -> dict:
 
 
 if __name__ == "__main__":
-    print("==== RESUMO ====")
-    print(resumir_partida(3869685)["resumo"])
-    for estilo in ESTILOS:
-        print(f"\n==== NARRACAO {estilo.upper()} ====")
-        print(narrar_partida(3869685, estilo)["narracao"])
+    import sys
+
+    estilo = sys.argv[1] if len(sys.argv) > 1 else "humoristico"
+    resumo = resumir_partida(3869685)
+    print("==== RESUMO (rascunho) ====")
+    print(resumo["rascunho"])
+    print("\n==== RESUMO (revisado) ====")
+    print(resumo["resumo"])
+    narracao = narrar_partida(3869685, estilo)
+    print(f"\n==== NARRACAO {estilo.upper()} (rascunho) ====")
+    print(narracao["rascunho"])
+    print(f"\n==== NARRACAO {estilo.upper()} (revisada) ====")
+    print(narracao["narracao"])
+    print(f"\nTempo: resumo {resumo['tempo_segundos']} s | narracao {narracao['tempo_segundos']} s")
