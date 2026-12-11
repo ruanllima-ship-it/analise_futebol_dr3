@@ -144,10 +144,11 @@ with aba_jogador:
                              index=int(jogadores["jogador"].tolist().index("Lionel Messi")) if "Lionel Messi" in jogadores["jogador"].values else 0,
                              format_func=lambda j: f"{j} ({pais(jogadores.set_index('jogador').loc[j, 'time'])})")
     perfil = jogadores[jogadores["jogador"] == escolhido].iloc[0]
-    m1, m2, m3, m4, m5, m6 = st.columns(6)
-    m1.metric("Minutos", int(perfil["minutos"]))
-    m2.metric("Passes", f"{perfil['passes']} ({perfil['precisao_passes']}%)")
-    m3.metric("Finalizações", f"{perfil['finalizacoes']} ({perfil['finalizacoes_no_alvo']} no alvo)")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Minutos jogados", int(perfil["minutos"]))
+    m2.metric("Passes (acerto)", f"{perfil['passes']} ({perfil['precisao_passes']}%)")
+    m3.metric("Finalizações (no alvo)", f"{perfil['finalizacoes']} ({perfil['finalizacoes_no_alvo']})")
+    m4, m5, m6 = st.columns(3)
     m4.metric("Gols", int(perfil["gols"]))
     m5.metric("Assistências", int(perfil["assistencias"]))
     m6.metric("Desarmes", int(perfil["desarmes"]))
@@ -177,8 +178,11 @@ with aba_jogador:
     periodo = r2.selectbox("Período", opcoes_periodo, format_func=PERIODOS.get, disabled=estatistica == "minutos")
     quantidade = r3.slider("Quantidade de jogadores", 5, 20, 10)
     base = tabela_jogadores(match_id, periodo or None) if estatistica != "minutos" else jogadores
-    ranking = base.sort_values(estatistica, ascending=False).head(quantidade)
-    grafico_barras(ranking, estatistica, "time", mapa_cores, f"{ESTATISTICAS[estatistica]} · {PERIODOS[periodo if estatistica != 'minutos' else 0]}")
+    ranking = base[base[estatistica] > 0].sort_values(estatistica, ascending=False).head(quantidade)
+    if ranking.empty:
+        st.info("Nenhum jogador registrou essa estatística nesse período.")
+    else:
+        grafico_barras(ranking, estatistica, "time", mapa_cores, f"{ESTATISTICAS[estatistica]} · {PERIODOS[periodo if estatistica != 'minutos' else 0]}")
 
     with st.expander("Tabela completa (clique no nome da coluna para ordenar)"):
         completa = jogadores.drop(columns="nome_completo").copy()
@@ -265,12 +269,13 @@ with aba_agente:
     agente = st.session_state[chave]
     historico = st.session_state[f"historico_{match_id}"]
 
-    botoes = st.columns(len(PERGUNTAS_EXEMPLO) + 1)
+    st.caption("Perguntas de exemplo:")
     pergunta_botao = None
-    for coluna, exemplo_pergunta in zip(botoes, PERGUNTAS_EXEMPLO):
-        if coluna.button(exemplo_pergunta, width="stretch"):
-            pergunta_botao = exemplo_pergunta
-    if botoes[-1].button("🗑️ Nova conversa", width="stretch"):
+    for i in range(0, len(PERGUNTAS_EXEMPLO), 2):
+        for coluna, exemplo_pergunta in zip(st.columns(2), PERGUNTAS_EXEMPLO[i:i + 2]):
+            if coluna.button(exemplo_pergunta, width="stretch"):
+                pergunta_botao = exemplo_pergunta
+    if st.button("🗑️ Nova conversa"):
         agente.nova_conversa()
         historico.clear()
         st.rerun()

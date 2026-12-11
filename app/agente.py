@@ -1,9 +1,10 @@
+import re
 import time
 import uuid
 
 import groq
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 
@@ -43,6 +44,9 @@ def _titulo(match_id: int) -> str:
     return titulo
 
 
+SUSPEITA = re.compile(r"\bWe need\b|\bLet's\b|\bThe (data|user|answer)\b|\?\s\?|\.\.\. \.\.\.|Vou corrigir|resposta est[aá]", re.IGNORECASE)
+
+
 def _sem_repeticao(texto: str) -> str:
     inicio = texto[:30]
     repete = texto.find(inicio, 30) if len(inicio) == 30 else -1
@@ -62,6 +66,19 @@ class AgentePartida:
 
     def _config(self) -> dict:
         return {"configurable": {"thread_id": self.conversa_id}, "recursion_limit": 16}
+
+    def _limpar_resposta(self, pergunta: str, passos: list, resposta: str) -> str:
+        observacoes = "\n".join(p["conteudo"] for p in passos if p["tipo"] == "Observacao")
+        mensagens = [SystemMessage("Reescreva a resposta final para o usuario em portugues do Brasil, curta e limpa, usando "
+                                   "somente os dados das observacoes. Escreva os paises em portugues. Sem comentarios sobre "
+                                   "o seu processo e sem texto em ingles."),
+                     HumanMessage(f"Pergunta: {pergunta}\n\nObservacoes das ferramentas:\n{observacoes}\n\n"
+                                  f"Resposta com problema:\n{resposta}")]
+        try:
+            limpa = criar_modelo(0.0, "low").invoke(mensagens).content.strip()
+        except groq.APIError:
+            limpa = ""
+        return limpa.replace("**", "") if limpa and not SUSPEITA.search(limpa) else resposta
 
     def perguntar(self, pergunta: str) -> dict:
         inicio = time.perf_counter()
@@ -92,6 +109,9 @@ class AgentePartida:
 
         resposta = estado["messages"][-1].content if isinstance(estado["messages"][-1], AIMessage) else ""
         resposta = _sem_repeticao(resposta.strip())
+        if SUSPEITA.search(resposta):
+            resposta = self._limpar_resposta(pergunta, passos, resposta)
+            passos.append({"tipo": "Pensamento", "conteudo": "Resposta com texto interno do modelo; reescrita a partir das observacoes."})
         if not resposta:
             resposta = "Nao consegui montar a resposta. Tente perguntar de novo."
         return {"resposta": resposta.replace("**", ""), "passos": passos,
