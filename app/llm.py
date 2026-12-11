@@ -7,7 +7,8 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_groq import ChatGroq
 
-from app.estatisticas import _normalizar, estatisticas_times, eventos_principais, placar, tabela_jogadores
+from app.estatisticas import (PERIODOS, _normalizar, estatisticas_times, eventos_principais, perfil_jogador, placar,
+                               tabela_jogadores)
 
 load_dotenv()
 
@@ -48,7 +49,13 @@ REGRAS = """Regras obrigatorias:
   de bola parada ou de cruzamento se isso nao estiver escrito.
 - Respeite o placar que aparece depois de cada gol: nao diga que um time virou o jogo se ele so ampliou ou empatou.
 - Copie os totais (cartoes, finalizacoes, passes) exatamente como estao na ficha, sem recalcular.
-- Na disputa de penaltis, siga a ordem das cobrancas e o time de cada cobrador.
+- Nao calcule intervalos entre lances (como "tres minutos depois"); cite o minuto que esta na ficha.
+- Cada jogador pertence ao time indicado na ficha. Confira o time antes de citar um cartao ou substituicao.
+- As estatisticas "DO JOGO INTEIRO" valem para a partida toda; para falar de um tempo especifico,
+  use somente as "ESTATISTICAS POR TEMPO".
+- Na disputa de penaltis, siga a ordem das cobrancas e copie o placar parcial que esta entre parenteses
+  em cada cobranca. Quem errou nao muda o placar.
+- Antes de responder, confira cada placar, minuto, nome e time do seu texto contra a ficha.
 - Escreva em portugues do Brasil, com acentuacao correta, usando os nomes dos times como estao na ficha
   (com artigo correto: a Argentina, a França)."""
 
@@ -56,8 +63,8 @@ PROMPT_RESUMO = ChatPromptTemplate.from_messages([
     ("system", "Voce e um jornalista esportivo que escreve resumos curtos de partidas de futebol.\n\n" + REGRAS + """
 - Comece pelo resultado final. Se o jogo terminou empatado e foi decidido nos penaltis, diga que os times empataram
   e que o vencedor ganhou nos penaltis (nunca escreva "venceu por 3 a 3").
-- Depois cite os autores dos gols, os minutos e as assistencias, sem detalhar o pe de cada chute,
-  e por ultimo os cartoes de forma breve.
+- Depois cite os autores dos gols, os minutos e as assistencias, e por ultimo os cartoes de forma breve.
+- No resumo, nao fale da parte do corpo nem da tecnica dos chutes.
 - No maximo 2 paragrafos e 130 palavras, texto corrido, sem listas e sem titulo.
 
 Exemplo do tom esperado (dados ficticios):
@@ -77,6 +84,16 @@ PROMPT_NARRACAO = ChatPromptTemplate.from_messages([
 - Texto corrido: sem listas, sem marcadores, sem emojis e sem titulo.
 - Entre {minimo} e {maximo} palavras."""),
     ("human", "Ficha da partida:\n{fatos}"),
+])
+
+
+PROMPT_JOGADOR = ChatPromptTemplate.from_messages([
+    ("system", """Voce e um analista de desempenho de futebol. Escreva uma analise curta da atuacao de um jogador.
+- Use SOMENTE os numeros do perfil e o contexto da partida. Nao invente lances.
+- Compare com os destaques da partida quando ajudar (ex.: se ele foi o que mais deu passes).
+- Leve em conta os minutos jogados: um reserva com poucos minutos nao deve ser cobrado como um titular.
+- Escreva em portugues do Brasil, de 3 a 5 frases, texto corrido, sem listas e sem titulo."""),
+    ("human", "Perfil do jogador:\n{perfil}\n\nContexto da partida:\n{contexto}"),
 ])
 
 
@@ -100,10 +117,13 @@ def fatos_da_partida(match_id: int) -> dict:
     for coluna in ("gols", "assistencias", "finalizacoes", "passes", "desarmes", "dribles_certos"):
         top = jogadores.sort_values(coluna, ascending=False).head(3)
         destaques[coluna] = [{"jogador": j, "time": t, coluna: int(v)} for j, t, v in zip(top["jogador"], top["time"], top[coluna]) if v > 0]
+    placar_jogo = placar(match_id)
     return {
-        "placar": placar(match_id),
+        "placar": placar_jogo,
         "eventos": eventos_principais(match_id),
         "estatisticas_dos_times": estatisticas_times(match_id),
+        "estatisticas_por_tempo": {PERIODOS[p]: estatisticas_times(match_id, p) for p in PERIODOS
+                                   if p <= (4 if placar_jogo["prorrogacao"] else 2)},
         "destaques_individuais": destaques,
     }
 
@@ -147,13 +167,19 @@ def ficha_da_partida(fatos: dict) -> str:
         cartoes = [f"{e['jogador']} ({e['minuto_texto']})" for e in fatos["eventos"] if e["time"] == time and "Cartao" in e["tipo"]]
         linhas.append(f"{_pais(time)}: {len(cartoes)} - " + (", ".join(cartoes) if cartoes else "nenhum"))
 
-    linhas.append("\nESTATISTICAS DOS TIMES:")
+    linhas.append("\nESTATISTICAS DOS TIMES NO JOGO INTEIRO (tempo normal + prorrogacao):")
     for time, est in fatos["estatisticas_dos_times"].items():
         linhas.append(f"{_pais(time)}: {est['finalizacoes']} finalizacoes ({est['finalizacoes_no_alvo']} no alvo), xG {est['xg']}, "
                       f"{est['passes']} passes ({est['precisao_passes']}% certos, {est['participacao_nos_passes']}% dos passes do jogo), "
                       f"{est['desarmes']} desarmes, {est['faltas']} faltas, {est['escanteios']} escanteios")
 
-    linhas.append("\nDESTAQUES INDIVIDUAIS (top 3 de cada estatistica):")
+    linhas.append("\nESTATISTICAS POR TEMPO:")
+    for periodo, por_time in fatos["estatisticas_por_tempo"].items():
+        partes = [f"{_pais(t)} {e['finalizacoes']} finalizacoes ({e['finalizacoes_no_alvo']} no alvo, xG {e['xg']}), "
+                  f"{e['participacao_nos_passes']}% dos passes" for t, e in por_time.items()]
+        linhas.append(f"{periodo}: " + "; ".join(partes))
+
+    linhas.append("\nDESTAQUES INDIVIDUAIS NO JOGO INTEIRO (top 3 de cada estatistica):")
     for coluna, lista in fatos["destaques_individuais"].items():
         if lista:
             linhas.append(f"{coluna}: " + ", ".join(f"{d['jogador']} ({_pais(d['time'])}) {d[coluna]}" for d in lista))
@@ -199,6 +225,16 @@ def narrar_partida(match_id: int, estilo: str) -> dict:
                  "uso_estatisticas": uso, "minimo": 250, "maximo": 400}
     texto = _executar(PROMPT_NARRACAO, variaveis, config["temperatura"])
     return {"estilo": estilo, "narracao": texto, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
+
+
+def analisar_jogador(match_id: int, jogador: str) -> dict:
+    inicio = time.perf_counter()
+    perfil = perfil_jogador(match_id, jogador)
+    fatos = fatos_da_partida(match_id)
+    texto_perfil = "\n".join(f"{chave}: {valor}" for chave, valor in perfil.items() if chave != "nome_completo")
+    contexto = ficha_da_partida(fatos)
+    analise = _executar(PROMPT_JOGADOR, {"perfil": texto_perfil, "contexto": contexto}, 0.3)
+    return {"perfil": perfil, "analise": analise, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
 
 
 if __name__ == "__main__":

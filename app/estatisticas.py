@@ -13,6 +13,10 @@ TECNICA = {"Volley": "de voleio", "Half Volley": "de meio voleio", "Lob": "por c
            "Backheel": "de calcanhar", "Diving Header": "de peixinho"}
 
 
+class JogadorAmbiguo(ValueError):
+    pass
+
+
 def _normalizar(texto: str) -> str:
     texto = unicodedata.normalize("NFKD", str(texto)).encode("ascii", "ignore").decode()
     return texto.lower().strip()
@@ -209,7 +213,7 @@ def encontrar_jogador(match_id: int, busca: str) -> str:
         return parecidos.iloc[0]["nome_completo"]
     if len(parecidos) > 1:
         opcoes = ", ".join(parecidos["jogador"])
-        raise ValueError(f"Mais de um jogador encontrado para '{busca}': {opcoes}")
+        raise JogadorAmbiguo(f"Mais de um jogador encontrado para '{busca}': {opcoes}")
     raise ValueError(f"Jogador '{busca}' nao participou desta partida")
 
 
@@ -230,9 +234,11 @@ def perfil_jogador(match_id: int, busca: str) -> dict:
     return {chave: valor.item() if hasattr(valor, "item") else valor for chave, valor in perfil.items()}
 
 
-def estatisticas_times(match_id: int) -> dict:
+def estatisticas_times(match_id: int, periodo: int | None = None) -> dict:
     eventos = buscar_partida(match_id)
     jogo = eventos[eventos["period"] <= 4]
+    if periodo:
+        jogo = jogo[jogo["period"] == periodo]
     total_passes = (jogo["type"] == "Pass").sum()
     resultado = {}
     for time in times(eventos):
@@ -241,10 +247,10 @@ def estatisticas_times(match_id: int) -> dict:
         chutes = ev[ev["type"] == "Shot"]
         resultado[time] = {
             "finalizacoes": len(chutes),
-            "finalizacoes_no_alvo": int(chutes["shot_outcome"].isin(NO_ALVO).sum()),
+            "finalizacoes_no_alvo": int(chutes["shot_outcome"].isin(NO_ALVO).sum()) if len(chutes) else 0,
             "passes": len(passes),
-            "precisao_passes": round(100 * passes["pass_outcome"].isna().mean(), 1),
-            "participacao_nos_passes": round(100 * len(passes) / total_passes, 1),
+            "precisao_passes": round(100 * passes["pass_outcome"].isna().mean(), 1) if len(passes) else 0.0,
+            "participacao_nos_passes": round(100 * len(passes) / total_passes, 1) if total_passes else 0.0,
             "escanteios": int((_coluna(passes, "pass_type") == "Corner").sum()),
             "faltas": int((ev["type"] == "Foul Committed").sum()),
             "desarmes": int(((ev["type"] == "Duel") & (_coluna(ev, "duel_type") == "Tackle")).sum()),
