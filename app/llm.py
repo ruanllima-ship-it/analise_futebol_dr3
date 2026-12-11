@@ -3,7 +3,6 @@ import time
 
 import groq
 from dotenv import load_dotenv
-from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_groq import ChatGroq
 
@@ -110,7 +109,8 @@ Corrija SOMENTE erros de fato:
 - disputa de penaltis resumida de forma vaga ou errada: reescreva citando cada cobranca na ordem da ficha;
 - fatos que nao estao na ficha: apague.
 Mantenha o estilo, o tom, as piadas, a ordem e o tamanho do texto. Nao acrescente informacoes novas.
-Responda apenas com o texto final corrigido, sem comentarios."""),
+Nao use negrito, markdown ou marcacoes para mostrar o que mudou.
+Responda apenas com o texto final completo e corrigido, sem comentarios."""),
     ("human", "Ficha da partida:\n{fatos}\n\nTexto para revisar:\n{texto}"),
 ])
 
@@ -122,7 +122,7 @@ class ErroLLM(Exception):
 def criar_modelo(temperatura: float = 0.3, esforco: str = "low") -> ChatGroq:
     if not os.getenv("GROQ_API_KEY"):
         raise ErroLLM("GROQ_API_KEY nao encontrada. Crie o arquivo .env a partir do .env.example")
-    return ChatGroq(model=MODELO, temperature=temperatura, reasoning_effort=esforco, timeout=90, max_retries=2)
+    return ChatGroq(model=MODELO, temperature=temperatura, reasoning_effort=esforco, max_tokens=3500, timeout=90, max_retries=2)
 
 
 def _pais(nome: str) -> str:
@@ -205,12 +205,14 @@ def ficha_da_partida(fatos: dict) -> str:
 
 
 def _executar(prompt: ChatPromptTemplate, variaveis: dict, temperatura: float, tentativas: int = 2) -> str:
-    cadeia = prompt | criar_modelo(temperatura, "medium") | StrOutputParser()
+    cadeia = prompt | criar_modelo(temperatura, "medium")
+    texto = ""
     try:
-        texto = ""
         for _ in range(tentativas):
-            texto = cadeia.invoke(variaveis)
-            if texto and texto.strip():
+            resposta = cadeia.invoke(variaveis)
+            cortada = resposta.response_metadata.get("finish_reason") == "length"
+            texto = "" if cortada else (resposta.content or "").strip()
+            if texto:
                 break
     except groq.AuthenticationError as erro:
         raise ErroLLM("Chave da Groq invalida. Confira o GROQ_API_KEY no .env") from erro
@@ -220,9 +222,9 @@ def _executar(prompt: ChatPromptTemplate, variaveis: dict, temperatura: float, t
         raise ErroLLM("Nao foi possivel conectar na Groq (sem internet ou tempo esgotado)") from erro
     except groq.APIError as erro:
         raise ErroLLM(f"Erro da API da Groq: {erro}") from erro
-    if not texto or not texto.strip():
-        raise ErroLLM("O modelo devolveu uma resposta vazia")
-    texto = texto.strip()
+    if not texto:
+        raise ErroLLM("O modelo devolveu uma resposta vazia ou incompleta")
+    texto = texto.replace("**", "")
     return texto[0].upper() + texto[1:]
 
 
@@ -263,14 +265,15 @@ def narrar_partida(match_id: int, estilo: str, revisar: bool = True) -> dict:
     return {"estilo": estilo, "narracao": texto, "rascunho": rascunho, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
 
 
-def analisar_jogador(match_id: int, jogador: str) -> dict:
+def analisar_jogador(match_id: int, jogador: str, revisar: bool = True) -> dict:
     inicio = time.perf_counter()
     perfil = perfil_jogador(match_id, jogador)
     fatos = fatos_da_partida(match_id)
     texto_perfil = "\n".join(f"{chave}: {valor}" for chave, valor in perfil.items() if chave != "nome_completo")
     contexto = ficha_da_partida(fatos)
-    analise = _executar(PROMPT_JOGADOR, {"perfil": texto_perfil, "contexto": contexto}, 0.3)
-    return {"perfil": perfil, "analise": analise, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
+    rascunho = _executar(PROMPT_JOGADOR, {"perfil": texto_perfil, "contexto": contexto}, 0.3)
+    analise = _revisar(f"PERFIL DO JOGADOR:\n{texto_perfil}\n\n{contexto}", rascunho) if revisar else rascunho
+    return {"perfil": perfil, "analise": analise, "rascunho": rascunho, "modelo": MODELO, "tempo_segundos": round(time.perf_counter() - inicio, 2)}
 
 
 if __name__ == "__main__":
