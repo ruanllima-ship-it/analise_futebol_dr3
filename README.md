@@ -208,7 +208,7 @@ Saída (início da narração):
 
 ### Agente ReAct
 
-Criado com `create_agent` do LangChain, memória `InMemorySaver` (lembra das perguntas anteriores da conversa) e 6 ferramentas:
+Criado com `create_agent` do LangChain, memória `InMemorySaver` (lembra das perguntas anteriores da conversa). As ferramentas usam as mesmas funções que respondem às rotas da API, então o agente trabalha com os mesmos dados e regras da FastAPI sem depender do servidor da API ligado (as duas versões continuam independentes, como pede o enunciado). São 6 ferramentas:
 
 | Ferramenta | Para que serve |
 |---|---|
