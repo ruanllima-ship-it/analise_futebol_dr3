@@ -50,7 +50,7 @@ SUSPEITA = re.compile(r"\bWe need\b|\bLet's\b|\bThe (data|user|answer)\b|\?\s\?|
 def _sem_repeticao(texto: str) -> str:
     inicio = texto[:30]
     repete = texto.find(inicio, 30) if len(inicio) == 30 else -1
-    return texto[:repete].strip() if repete > 0 else texto
+    return texto[repete:].strip() if repete > 0 else texto
 
 
 class AgentePartida:
